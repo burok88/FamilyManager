@@ -58,6 +58,7 @@ MANUELLE_KANTEN = [
     "MATCH (a:Aufgabe {kategorie: $k})-[r:AUFGABE_AN_ORT]->(:Struktur) RETURN count(r)",
     "MATCH (a:Aufgabe {kategorie: $k})-[r:TEIL_VON]->(:Prozess) RETURN count(r)",
     "MATCH (a:Aufgabe {kategorie: $k})-[r:BEZIEHT_SICH_AUF]->(:Ressource) RETURN count(r)",
+    "MATCH (a:Aufgabe {kategorie: $k})-[:AUFGABE_HAT_TERMIN]->(:Termin)-[r:BELEGT]->(:Ressource) RETURN count(r)",
 ]
 
 

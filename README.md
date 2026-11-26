@@ -387,6 +387,33 @@ Müll- und importierte Termine kommen nie hinein.
   für einen unbekannten Kalender vorgemerkte gehen nach der Korrektur von selbst an den
   richtigen.
 
+## Ressourcen belegen (Auto, Anhänger, Beamer …)
+
+Eine Ressource hat einen Namen und eine **Art** (`Auto`, `Gerät` …), dazu eine freie
+Notiz (Kennzeichen o.ä.). Ein **Termin belegt** eine Ressource (Kante
+`(:Termin)-[:BELEGT]->(:Ressource)`) — am Termin, nicht an der Aufgabe, denn dieselbe
+Aufgabe kann an verschiedenen Tagen verschiedene Autos brauchen.
+
+- „Max fährt am Wochenende ins Allgäu und nimmt den Mini“ →
+  `aufgabe_anlegen(..., ressource="Mini")`. Mit einer Art (`ressource="Auto"`) nimmt
+  ontoFam ein Auto, das an allen Tagen des Termins frei ist.
+- **Konflikt:** Ist die Ressource an einem der Tage schon belegt — oder kein Auto mehr
+  frei —, wird die Aufgabe trotzdem angelegt, aber nicht belegt; `ressource_hinweis`
+  sagt, wer was wofür hat, und nennt freie Autos derselben Art. Doppelt belegen nur
+  ausdrücklich (`trotzdem: true`).
+- Geprüft wird **tagesgenau**: wer abends mit dem Auto zum Klassentreffen fährt, hat es den
+  ganzen Abend, nicht nur so lange, wie der Termin eingetragen ist.
+- Verschiebt sich ein Termin, zieht die Belegung mit; ist die Ressource am neuen Tag schon
+  vergeben, meldet `termin_verschieben` das.
+- Werkzeuge: `ressource_anlegen`, `ressourcen_auflisten`, `ressource_belegen`,
+  `ressource_freigeben`, `ressourcen_belegung` („ist am Samstag ein Auto frei?“),
+  `ressource_loeschen`. API: `POST /api/aufgabe-termine/<id>/ressourcen`
+  (`ressource` = Name oder Art, oder `ressource_id`), `DELETE …/ressourcen/<ressource_id>`,
+  `GET /api/ressourcen/belegung?von=&bis=&art=`.
+- Im Familienkalender steht die Ressource in der Beschreibung (`Belegt: Mini`).
+- Mülltonnen sind ebenfalls Ressourcen (Art `Mülltonne`); nur sie halten die Aufgabe aus
+  dem Familienkalender heraus.
+
 ## Ausprobieren
 
 ```bash

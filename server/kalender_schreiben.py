@@ -45,7 +45,8 @@ def ereignis(eintrag: dict) -> dict:
     """Felder fuer calendar.create_event aus einem Termin samt Aufgabe.
 
     eintrag: aufgabe, termin_id, datum (ISO), bis_datum (ISO oder leer), beginn ("HH:MM"
-    oder leer), dauer_minuten, ort, beschreibung, personen (zustaendig), betroffene.
+    oder leer), dauer_minuten, ort, beschreibung, personen (zustaendig), betroffene,
+    ressourcen (was der Termin belegt, z.B. ["Mini"]).
 
     Mehrtaegig wird ganztaegig ueber den ganzen Zeitraum eingetragen; eine Uhrzeit steht
     dann in der Beschreibung ("Beginn: 10:00").
@@ -58,6 +59,8 @@ def ereignis(eintrag: dict) -> dict:
         zeilen.append("Zuständig: " + ", ".join(eintrag["personen"]))
     if eintrag.get("betroffene"):
         zeilen.append("Betrifft: " + ", ".join(eintrag["betroffene"]))
+    if eintrag.get("ressourcen"):
+        zeilen.append("Belegt: " + ", ".join(eintrag["ressourcen"]))
     # Die Markierung als letzte Zeile, abgesetzt -- im Kalender stoert sie so am wenigsten.
     beschreibung = "\n".join(z for z in zeilen if z) + f"\n\n{MARKIERUNG} {eintrag['termin_id']}"
 

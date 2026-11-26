@@ -39,6 +39,7 @@ REL_QUERIES = [
     ),
     ("AUFGABE_HAT_TERMIN", "MATCH (a:Aufgabe)-[:AUFGABE_HAT_TERMIN]->(b:Termin) RETURN a.id, b.id"),
     ("BETRIFFT", "MATCH (a:Aufgabe)-[:BETRIFFT]->(b:Person) RETURN a.id, b.id"),
+    ("BELEGT", "MATCH (a:Termin)-[:BELEGT]->(b:Ressource) RETURN a.id, b.id"),
     ("HAT_STUNDE", "MATCH (a:Person)-[:HAT_STUNDE]->(b:Schulstunde) RETURN a.id, b.id"),
     ("DOKUMENT_BETRIFFT", "MATCH (a:Dokument)-[:DOKUMENT_BETRIFFT]->(b:Person) RETURN a.id, b.id"),
 ]

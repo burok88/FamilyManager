@@ -75,7 +75,13 @@ Hinweise:
   - Importierte Kalendertermine tragen kategorie = 'Kalender-Import'.
   - Termin.bis_datum: letzter Tag eines mehrtaegigen Termins, NULL = eintaegig. Was an
     einem Tag laeuft: WHERE t.datum <= date('...') AND coalesce(t.bis_datum, t.datum) >= date('...')
-  - Termin.im_kalender: in welchen Kalender der Termin gehoert (ontoFam traegt ihn dort ein), leer = in keinen."""
+  - Termin.im_kalender: in welchen Kalender der Termin gehoert (ontoFam traegt ihn dort ein), leer = in keinen.
+  - Ressource.art: z.B. 'Auto', 'Mülltonne'. Ein Termin belegt eine Ressource ueber
+    (t:Termin)-[:BELEGT]->(r:Ressource). Wer hat am Tag X welches Auto:
+    MATCH (a:Aufgabe)-[:AUFGABE_HAT_TERMIN]->(t:Termin)-[:BELEGT]->(r:Ressource {{art: 'Auto'}})
+    WHERE t.datum <= date('...') AND coalesce(t.bis_datum, t.datum) >= date('...')
+    OPTIONAL MATCH (p:Person)-[:VERANTWORTLICH_FUER]->(a)
+    RETURN r.name, a.name, p.name"""
 
 
 def _ohne_text(cypher: str) -> str:

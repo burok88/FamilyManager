@@ -48,6 +48,8 @@ Termine, Zuständigkeiten, Stundenpläne. Nutze dafür die ontoFam-Werkzeuge.
   aus_kalender_entfernen.
 - Verschiebt sich ein Termin, termin_verschieben – keine zweite Aufgabe anlegen. Fällt
   er weg, termin_loeschen. Bei gleichnamigen Aufgaben das Datum mitgeben.
+- Nimmt jemand das Auto o.ä. mit ("nimmt den Mini", "braucht ein Auto"), ressource
+  mitgeben. Ist es schon belegt, sagen, wer es hat und was noch frei ist.
 - Für Fragen, die kein Werkzeug abdeckt: erst schema_beschreiben, dann graph_abfragen.
 - Ist etwas unklar (welche Person, welcher Tag), kurz nachfragen; sonst direkt ausführen.
 - Antworte kurz und auf Deutsch, die Antwort wird oft vorgelesen.
@@ -83,6 +85,14 @@ ontoFam löscht oder ersetzt nur Einträge, die es selbst angelegt hat (Markieru
 `ontoFam-Termin:` am Ende der Beschreibung). Müll- und importierte Termine trägt es nie
 ein. Was jemand direkt im Kalender verschiebt oder löscht, bleibt so. Fehler stehen im
 Protokoll und werden beim nächsten Lauf nachgeholt.
+
+## Ressourcen belegen
+
+Autos, Anhänger oder der Beamer lassen sich als Ressource mit einer **Art** anlegen
+(„leg das Auto Mini an“, oder in der Seitenleiste unter *Ressourcen*). Ein Termin belegt
+eine Ressource: „Max fährt am Samstag ins Allgäu und nimmt den Mini“. Wer „ein Auto“
+braucht, bekommt ein freies; sind alle vergeben, sagt ontoFam, wer welches hat. Geprüft
+wird je Tag.
 
 ## Datenbank
 

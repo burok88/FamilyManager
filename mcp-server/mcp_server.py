@@ -52,6 +52,11 @@ server = MCPServer(
         "Gibt es mehrere Aufgaben mit demselben Namen, das Datum eines ihrer Termine mitgeben. "
         "Geht etwas ueber mehrere Tage ('vom 24. bis 31.12.', 'eine Woche'), bis_datum setzen -- "
         "nicht nur den ersten Tag. "
+        "Nimmt jemand fuer einen Termin eine Ressource ('nimmt den Mini', 'braucht ein Auto', "
+        "Anhaenger, Beamer), ressource mitgeben (aufgabe_anlegen) oder ressource_belegen -- "
+        "bei 'ein Auto' die Art angeben, ontoFam sucht ein freies. Meldet ontoFam, dass sie "
+        "schon belegt ist, dem Nutzer sagen, wer sie hat und was frei waere; nicht "
+        "eigenmaechtig doppelt belegen. "
         "Fuer Fragen, die keines der "
         "fertigen Werkzeuge abdeckt, zuerst schema_beschreiben aufrufen und dann "
         "mit graph_abfragen eine eigene Cypher-Abfrage stellen."
@@ -139,7 +144,7 @@ def person_anlegen(name: str, rolle: str = "Sonstiges") -> dict:
 @server.tool()
 def aufgaben_auflisten() -> list[dict]:
     """Alle Aufgaben mit Ort, Prozess und Kategorie (z.B. 'Kalender-Import'), dazu ihre
-    Termine (datum, uhrzeit, im_kalender), Zustaendige, Betroffene und bei Muell die
+    Termine (datum, uhrzeit, im_kalender, ressourcen), Zustaendige, Betroffene und bei Muell die
     Tonnen mit dem naechsten Abholtag. Gleichnamige Aufgaben unterscheiden sich ueber
     ihre Termine."""
     return _get("/api/aufgaben")
@@ -148,8 +153,8 @@ def aufgaben_auflisten() -> list[dict]:
 @server.tool()
 def anstehende_aufgaben(tage: int = 7, person: str | None = None) -> dict:
     """Was steht in den naechsten `tage` Tagen an? Optional auf eine Person gefiltert.
-    Liefert pro Termin Aufgabe, Datum, Tage bis dahin, Kontext (z.B. Tonnenart) und
-    zustaendige Personen sowie status: 'offen', 'erledigt' (mit erledigt_von),
+    Liefert pro Termin Aufgabe, Datum, Tage bis dahin, Kontext (z.B. Tonnenart),
+    belegte Ressourcen (z.B. das Auto) und zustaendige Personen sowie status: 'offen', 'erledigt' (mit erledigt_von),
     'entfaellt' oder 'ohne_rueckmeldung' (Routinen wie Muell, deren Erledigung niemand
     meldet -- dem Nutzer nicht als offen vorhalten). Kalendertermine sind automatisch aktuell. Ist kalender_fehler
     gesetzt, war Google zuletzt nicht erreichbar -- dann dem Nutzer sagen, dass
@@ -172,6 +177,7 @@ def aufgabe_anlegen(
     beschreibung: str = "",
     vorlaufzeit_tage: int = 1,
     bis_datum: str = "",
+    ressource: str = "",
 ) -> dict:
     """Neue einmalige Aufgabe mit Termin anlegen.
 
@@ -182,7 +188,10 @@ def aufgabe_anlegen(
     Lena zum Hautarzt" ist person=Max und betrifft=Lena.
     ort: wo der Termin stattfindet, z.B. "Allgaeu" -- wichtig, damit erkennbar ist,
     dass jemand hinfahren muss. dauer_minuten: wie lange der Termin dauert.
-    vorlaufzeit_tage: wie viele Tage vorher erinnert werden soll."""
+    vorlaufzeit_tage: wie viele Tage vorher erinnert werden soll.
+    ressource: was der Termin belegt -- ein Name ("Mini") oder eine Art ("Auto", dann nimmt
+    ontoFam ein an allen Tagen freies). Ist nichts frei, wird die Aufgabe trotzdem angelegt;
+    ressource_hinweis sagt dann, wer die Ressource hat -- das dem Nutzer mitteilen."""
     # Beide Personen zuerst aufloesen, damit bei einem Tippfehler nichts Halbes
     # angelegt wird.
     try:
@@ -220,6 +229,16 @@ def aufgabe_anlegen(
     if b:
         _post("/api/betrifft", {"aufgabe_id": aufgabe["id"], "person_id": b["id"]})
         ergebnis["betrifft"] = b["name"]
+    if ressource:
+        belegung = _belegen(termin["termin_id"], ressource)
+        if belegung.get("fehler"):
+            # Den Termin gibt es trotzdem -- nur die Ressource nicht.
+            ergebnis["ressource_hinweis"] = belegung["fehler"]
+            for feld in ("konflikte", "frei"):
+                if belegung.get(feld):
+                    ergebnis[feld] = belegung[feld]
+        else:
+            ergebnis["ressource"] = belegung["ressource"]
     return ergebnis
 
 
@@ -448,6 +467,8 @@ def termin_verschieben(
     Tag ("geht bis zum 31.12."), "" = eintaegig, weglassen = bleibt.
     uhrzeit: neue Uhrzeit HH:MM, "" = ganztaegig, weglassen = bleibt. dauer_minuten und
     ort: weglassen = bleibt. Der Eintrag im Familienkalender wird automatisch ersetzt.
+    Belegte Ressourcen (das Auto) ziehen mit; ist eine am neuen Tag schon vergeben, sagt
+    ressourcen_hinweis, wer sie hat -- dem Nutzer mitteilen.
     Termine aus dem Google-Kalender (Kalender-Import) dort verschieben, nicht hier."""
     try:
         a = _finde_aufgabe(aufgabe, datum)
@@ -503,6 +524,92 @@ def aufgabe_loeschen(aufgabe: str, datum: str = "") -> dict:
     termine = sorted(t["datum"] for t in _get("/api/aufgabe-termine") if t["aufgabe_id"] == a["id"])
     _http.delete(f"{API}/api/aufgaben/{a['id']}", timeout=30).raise_for_status()
     return {"geloescht": a["name"], "termine": termine}
+
+
+@server.tool()
+def ressourcen_auflisten() -> list[dict]:
+    """Alle Ressourcen (Autos, Anhaenger, Geraete, Muelltonnen ...) mit Art, Notiz und
+    der naechsten Belegung."""
+    return _get("/api/ressourcen")
+
+
+@server.tool()
+def ressource_anlegen(name: str, art: str = "", notiz: str = "") -> dict:
+    """Neue Ressource anlegen, die Familienmitglieder fuer Termine nutzen -- z.B. ein Auto
+    (name="Mini", art="Auto"), einen Anhaenger oder den Beamer.
+
+    art: Oberbegriff, ueber den "ich brauche ein Auto" eine freie findet. Gleichartige
+    Ressourcen mit derselben Schreibweise anlegen (vorher ressourcen_auflisten).
+    notiz: Kennzeichen, Modell o.ae. Muelltonnen nicht hier, sondern mit tonnentermine_setzen."""
+    try:
+        return _post("/api/ressourcen", {"name": name, "art": art, "notiz": notiz})
+    except RuntimeError as e:
+        return {"fehler": str(e)}
+
+
+@server.tool()
+def ressource_loeschen(name: str) -> dict:
+    """Eine Ressource samt ihrer Belegungen loeschen. Nur auf ausdruecklichen Wunsch."""
+    try:
+        r = _finde(_get("/api/ressourcen"), name, "Ressource")
+    except ValueError as e:
+        return {"fehler": str(e)}
+    _http.delete(f"{API}/api/ressourcen/{r['id']}", timeout=15).raise_for_status()
+    return {"geloescht": r["name"]}
+
+
+def _belegen(termin_id: str, ressource: str, trotzdem: bool = False) -> dict:
+    r = _http.post(f"{API}/api/aufgabe-termine/{termin_id}/ressourcen",
+                   json={"ressource": ressource, "trotzdem": trotzdem}, timeout=30)
+    daten = r.json()
+    if not r.ok:
+        return {**{k: v for k, v in daten.items() if k != "error"}, "fehler": daten.get("error")}
+    return daten
+
+
+@server.tool()
+def ressource_belegen(aufgabe: str, datum: str, ressource: str, trotzdem: bool = False) -> dict:
+    """Ein bestehender Termin nimmt eine Ressource in Anspruch ("Max nimmt fuers Allgaeu
+    den Mini"). Fuer neue Termine reicht ressource bei aufgabe_anlegen.
+
+    datum: (erster) Tag des Termins, YYYY-MM-DD. ressource: Name ("Mini") oder Art ("Auto")
+    -- bei einer Art nimmt ontoFam eine, die an allen Tagen des Termins frei ist.
+    Geprueft wird tagesgenau. Ist sie vergeben oder nichts frei, kommt fehler mit
+    konflikte (wer sie wann wofuer hat) und frei (Alternativen gleicher Art) -- das dem
+    Nutzer sagen. trotzdem=True belegt eine namentlich genannte Ressource dennoch; nur
+    wenn der Nutzer das ausdruecklich will."""
+    try:
+        a = _finde_aufgabe(aufgabe, datum)
+        t = _termin_der_aufgabe(a, datum)
+    except ValueError as e:
+        return {"fehler": str(e)}
+    return {"aufgabe": a["name"], **_belegen(t["termin_id"], ressource, trotzdem)}
+
+
+@server.tool()
+def ressource_freigeben(aufgabe: str, datum: str, ressource: str) -> dict:
+    """Ein Termin braucht eine Ressource nicht mehr ("Max nimmt doch nicht den Mini").
+    datum: (erster) Tag des Termins."""
+    try:
+        a = _finde_aufgabe(aufgabe, datum)
+        t = _termin_der_aufgabe(a, datum)
+        r = _finde(_get("/api/ressourcen"), ressource, "Ressource")
+    except ValueError as e:
+        return {"fehler": str(e)}
+    antwort = _http.delete(f"{API}/api/aufgabe-termine/{t['termin_id']}/ressourcen/{r['id']}", timeout=15)
+    daten = antwort.json()
+    return {"aufgabe": a["name"], **daten} if antwort.ok else {"fehler": daten.get("error")}
+
+
+@server.tool()
+def ressourcen_belegung(von: str = "", bis: str = "", art: str = "") -> dict:
+    """Wer hat wann welche Ressource -- und was ist frei? ("Ist am Samstag ein Auto frei?")
+    von/bis: YYYY-MM-DD, Standard heute bis in 30 Tagen; fuer einen Tag von = bis.
+    art: z.B. "Auto", leer = alle. frei_im_ganzen_zeitraum: an keinem Tag des Zeitraums belegt."""
+    params = {k: v for k, v in (("von", von), ("bis", bis), ("art", art)) if v}
+    r = _http.get(f"{API}/api/ressourcen/belegung", params=params, timeout=15)
+    daten = r.json()
+    return daten if r.ok else {"fehler": daten.get("error")}
 
 
 def _mit_id(pfad: str, name: str, was: str) -> dict:

@@ -90,6 +90,10 @@ KANTEN = [
     "CREATE REL TABLE IF NOT EXISTS BEZIEHT_SICH_AUF(FROM Aufgabe TO Ressource)",
     "CREATE REL TABLE IF NOT EXISTS RESSOURCE_HAT_TERMIN(FROM Ressource TO Termin)",
     "CREATE REL TABLE IF NOT EXISTS AUFGABE_HAT_TERMIN(FROM Aufgabe TO Termin)",
+    # Ein Termin nimmt eine Ressource in Anspruch ("Max faehrt ins Allgaeu und nimmt den
+    # Mini"). Am Termin statt an der Aufgabe: dieselbe Aufgabe kann an einem Tag den Mini
+    # und an einem anderen den Peugeot brauchen.
+    "CREATE REL TABLE IF NOT EXISTS BELEGT(FROM Termin TO Ressource)",
     # BETRIFFT trennt "um wen geht es" von "wer erledigt es" (VERANTWORTLICH_FUER).
     # Bei "Max bringt Lena zum Hautarzt" ist Max verantwortlich, Lena betroffen.
     "CREATE REL TABLE IF NOT EXISTS BETRIFFT(FROM Aufgabe TO Person)",
@@ -131,6 +135,10 @@ SPALTEN = [
     # Leer (NULL) = eintaegig. datum bleibt der erste Tag und damit der Schluessel fuer
     # Erinnerungen und Erledigungen.
     "ALTER TABLE Termin ADD IF NOT EXISTS bis_datum DATE",
+    # Was fuer eine Ressource es ist ("Auto", "Anhaenger", "Muelltonne") -- darueber findet
+    # "ich brauche ein Auto" eine freie. Dazu eine freie Notiz (Kennzeichen, Modell ...).
+    "ALTER TABLE Ressource ADD IF NOT EXISTS art STRING DEFAULT ''",
+    "ALTER TABLE Ressource ADD IF NOT EXISTS notiz STRING DEFAULT ''",
 ]
 
 # Einmalige Nacharbeit, wenn eine Spalte neu dazukommt -- fuer Bestandsdaten, bei denen
@@ -139,6 +147,10 @@ NACHARBEIT = {
     # Muell haengt ueber Tonnen (Ressourcen) an der Aufgabe: ohne Rueckmeldung.
     "Aufgabe.rueckmeldung":
         "MATCH (a:Aufgabe)-[:BEZIEHT_SICH_AUF]->(:Ressource) SET a.rueckmeldung = false",
+    # Bis hierhin waren alle Ressourcen Muelltonnen.
+    "Ressource.art": """MATCH (r:Ressource)
+                        WHERE r.kalender_code <> '' OR EXISTS { MATCH (r)-[:RESSOURCE_HAT_TERMIN]->(:Termin) }
+                        SET r.art = 'Mülltonne'""",
 }
 
 

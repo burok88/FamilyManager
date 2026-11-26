@@ -263,9 +263,9 @@
     <div class="panel">
       <h2>Ressourcen</h2>
       <form id="form-ressource">
-        <label>Name <input type="text" id="ressource-name" required placeholder="z.B. Werkzeugkiste"></label>
-        <label>Farbe <input type="text" id="ressource-farbe" placeholder="optional"></label>
-        <label>Kalender-Code <input type="text" id="ressource-code" placeholder="optional"></label>
+        <label>Name <input type="text" id="ressource-name" required placeholder="z.B. Mini"></label>
+        <label>Art <input type="text" id="ressource-art" placeholder="z.B. Auto"></label>
+        <label>Notiz <input type="text" id="ressource-notiz" placeholder="z.B. Kennzeichen"></label>
         <button type="submit" class="primary">Hinzufügen</button>
         <div class="status" id="status-ressource"></div>
       </form>
@@ -333,6 +333,7 @@
           <label>bis (optional) <input type="date" id="auftermin-bis" placeholder="leer = ein Tag"></label>
           <label>Uhrzeit <input type="time" id="auftermin-beginn" placeholder="leer = ganztägig"></label>
           <label>Ort <input type="text" id="auftermin-ort" placeholder="leer = zuhause"></label>
+          <label>Belegt (optional) <select id="auftermin-ressource"></select></label>
           <label>Dauer (Minuten) <input type="number" id="auftermin-dauer" min="0" step="15" placeholder="0 = unbekannt"></label>
           <button type="submit" class="primary">Termin setzen</button>
           <div class="status" id="status-auftermin"></div>
@@ -475,12 +476,19 @@
 
   const ressourcen = simpleCrud({
     endpoint: "api/ressourcen", listId: "list-ressource", formId: "form-ressource",
-    fields: ["ressource-name", "ressource-farbe", "ressource-code"],
-    renderRow: r => `<div class="main"><span class="name">${escapeHtml(r.name)}</span></div><span class="tag">${escapeHtml(r.farbe || "–")}</span>`,
+    fields: ["ressource-name", "ressource-art", "ressource-notiz"],
+    renderRow: r => {
+      const b = r.naechste_belegung;
+      const sub = [
+        r.notiz,
+        b ? `belegt ${zeitraumDe(b.datum, b.bis_datum)}${b.personen.length ? ` von ${b.personen.join(", ")}` : ""} (${b.aufgabe})` : null
+      ].filter(Boolean).join(" · ");
+      return `<div class="main"><span class="name">${escapeHtml(r.name)}</span>${sub ? `<span class="sub">${escapeHtml(sub)}</span>` : ""}</div><span class="tag">${escapeHtml(r.art || "–")}</span>`;
+    },
     buildPayload: () => ({
       name: document.getElementById("ressource-name").value.trim(),
-      farbe: document.getElementById("ressource-farbe").value.trim(),
-      kalender_code: document.getElementById("ressource-code").value.trim()
+      art: document.getElementById("ressource-art").value.trim(),
+      notiz: document.getElementById("ressource-notiz").value.trim()
     })
   });
 
@@ -503,7 +511,8 @@
   // Wann eine Aufgabe dran ist -- daran unterscheiden sich gleichnamige Aufgaben.
   // Kommende Termine zuerst (höchstens drei), sonst der letzte vergangene.
   function aufgabeWann(a) {
-    const termin = t => zeitraumDe(t.datum, t.bis_datum) + (t.uhrzeit ? ` ${t.uhrzeit}` : "");
+    const termin = t => zeitraumDe(t.datum, t.bis_datum) + (t.uhrzeit ? ` ${t.uhrzeit}` : "")
+      + (t.ressourcen?.length ? ` (${t.ressourcen.join(", ")})` : "");
     const termine = a.termine || [];
     // Laufende mehrtägige Termine zählen als kommend, bis ihr letzter Tag vorbei ist.
     const kommend = termine.filter(t => (t.bis_datum || t.datum) >= heuteIso());
@@ -654,6 +663,7 @@
       const teile = [zeitraumDe(z.datum, z.bis_datum), z.beginn || "ganztägig"];
       if (z.ort) teile.push(z.ort);
       if (z.dauer_minuten) teile.push(`${z.dauer_minuten} min`);
+      if (z.ressourcen?.length) teile.push(`belegt ${z.ressourcen.join(", ")}`);
       row.innerHTML = `<div class="main"><span class="name">${escapeHtml(z.aufgabe)}</span><span class="sub">${escapeHtml(teile.join(" · "))}</span></div><button class="delete">✕</button>`;
       row.querySelector(".delete").addEventListener("click", async () => {
         await fetch(`api/aufgabe-termine/${z.termin_id}`, { method: "DELETE" });
@@ -684,9 +694,19 @@
       setStatus("status-auftermin", err.error || "Fehler beim Speichern.", "error");
       return;
     }
-    ["auftermin-datum", "auftermin-bis", "auftermin-beginn", "auftermin-ort", "auftermin-dauer"]
+    const termin = await res.json();
+    const ressourceId = document.getElementById("auftermin-ressource").value;
+    ["auftermin-datum", "auftermin-bis", "auftermin-beginn", "auftermin-ort", "auftermin-dauer", "auftermin-ressource"]
       .forEach(id => { document.getElementById(id).value = ""; });
     setStatus("status-auftermin", "Termin gesetzt.", "ok");
+    if (ressourceId) {
+      // Der Termin steht -- ist die Ressource schon vergeben, sagt der Server, wer sie hat.
+      const beleg = await postJson(`api/aufgabe-termine/${termin.termin_id}/ressourcen`, { ressource_id: ressourceId });
+      if (!beleg.ok) {
+        const err = await beleg.json().catch(() => ({}));
+        setStatus("status-auftermin", `Termin gesetzt, aber: ${err.error || "Ressource nicht belegt."}`, "error");
+      }
+    }
     await refreshAll();
   });
 
@@ -865,6 +885,16 @@
     const visibleNodes = graph.nodes.filter(n => !AUSGEBLENDET.has(n.type));
     const visibleIds = new Set(visibleNodes.map(n => n.id));
     const visibleEdges = graph.edges.filter(e => visibleIds.has(e.from) && visibleIds.has(e.to));
+    // Belegungen haengen am (ausgeblendeten) Termin -- stattdessen gestrichelt von der
+    // Aufgabe zur Ressource, damit sichtbar bleibt, wer den Mini nimmt.
+    const aufgabeVon = new Map(graph.edges.filter(e => e.type === "AUFGABE_HAT_TERMIN").map(e => [e.to, e.from]));
+    const belegt = new Set();
+    graph.edges.filter(e => e.type === "BELEGT" && aufgabeVon.has(e.from)).forEach(e => {
+      const schluessel = `${aufgabeVon.get(e.from)}>${e.to}`;
+      if (belegt.has(schluessel)) return;
+      belegt.add(schluessel);
+      visibleEdges.push({ from: aufgabeVon.get(e.from), to: e.to, dashes: true });
+    });
 
     const nodes = new vis.DataSet(visibleNodes.map(n => ({
       id: n.id,
@@ -876,7 +906,7 @@
       font: { color: "#22201b", size: 11 }
     })));
     const edges = new vis.DataSet(visibleEdges.map(e => ({
-      from: e.from, to: e.to, arrows: "to",
+      from: e.from, to: e.to, arrows: "to", dashes: !!e.dashes,
       color: { color: "#dad3c4" }, smooth: { type: "continuous" }
     })));
 
@@ -899,6 +929,8 @@
     fillSelect(document.getElementById("aufres-aufgabe"), as, "id", a => a.name);
     fillSelect(document.getElementById("aufres-ressource"), rs, "id", r => r.name);
     fillSelect(document.getElementById("auftermin-aufgabe"), as, "id", a => a.name);
+    fillSelect(document.getElementById("auftermin-ressource"), rs.filter(r => r.art !== "Mülltonne"), "id",
+      r => r.art ? `${r.name} (${r.art})` : r.name, "— nichts —");
     fillSelect(document.getElementById("betrifft-aufgabe"), as, "id", a => a.name);
     fillSelect(document.getElementById("betrifft-person"), ps, "id", p => p.name);
     fillSelect(document.getElementById("sst-person"), ps, "id", p => p.name);

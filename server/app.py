@@ -235,15 +235,32 @@ def delete_prozess(prozess_id: str):
     return "", 204
 
 
-@app.get("/api/ressourcen")
-def list_ressourcen():
+MUELLTONNE = "Mülltonne"
+
+
+def _ressourcen_liste() -> list[dict]:
     result = _conn.execute(
-        "MATCH (r:Ressource) RETURN r.id, r.name, r.farbe, r.kalender_code ORDER BY r.name"
+        "MATCH (r:Ressource) RETURN r.id, r.name, r.art, r.notiz, r.farbe, r.kalender_code ORDER BY r.name"
     )
     items = []
     while result.has_next():
-        rid, name, farbe, code = result.get_next()
-        items.append({"id": rid, "name": name, "farbe": farbe, "kalender_code": code})
+        rid, name, art, notiz, farbe, code = result.get_next()
+        items.append({"id": rid, "name": name, "art": art or "", "notiz": notiz or "",
+                      "farbe": farbe or "", "kalender_code": code or ""})
+    return items
+
+
+@app.get("/api/ressourcen")
+def list_ressourcen():
+    """Alle Ressourcen, jeweils mit der naechsten Belegung (falls eine ansteht)."""
+    items = _ressourcen_liste()
+    heute = date.today()
+    naechste: dict[str, dict] = {}
+    for b in _belegungen(heute, heute + timedelta(days=366)):
+        naechste.setdefault(b["ressource_id"], b)
+    for r in items:
+        b = naechste.get(r["id"])
+        r["naechste_belegung"] = {k: b[k] for k in ("aufgabe", "datum", "bis_datum", "personen")} if b else None
     return jsonify(items)
 
 
@@ -251,17 +268,25 @@ def list_ressourcen():
 def create_ressource():
     body = request.get_json(force=True)
     name = (body.get("name") or "").strip()
+    art = (body.get("art") or "").strip()
+    notiz = (body.get("notiz") or "").strip()
     farbe = (body.get("farbe") or "").strip()
     kalender_code = (body.get("kalender_code") or "").strip()
     if not name:
         return jsonify({"error": "Name darf nicht leer sein."}), 400
+    # Ressourcen werden ueber ihren Namen angesprochen ("nimmt den Mini") -- zwei gleiche
+    # Namen waeren nicht mehr auseinanderzuhalten.
+    if any(r["name"].lower() == name.lower() for r in _ressourcen_liste()):
+        return jsonify({"error": f"Eine Ressource '{name}' gibt es schon."}), 409
 
     rid = new_id("res")
     _conn.execute(
-        "CREATE (:Ressource {id: $id, name: $name, farbe: $farbe, kalender_code: $code})",
-        {"id": rid, "name": name, "farbe": farbe, "code": kalender_code},
+        """CREATE (:Ressource {id: $id, name: $name, art: $art, notiz: $notiz, farbe: $farbe,
+                               kalender_code: $code})""",
+        {"id": rid, "name": name, "art": art, "notiz": notiz, "farbe": farbe, "code": kalender_code},
     )
-    return jsonify({"id": rid, "name": name, "farbe": farbe, "kalender_code": kalender_code}), 201
+    return jsonify({"id": rid, "name": name, "art": art, "notiz": notiz, "farbe": farbe,
+                    "kalender_code": kalender_code}), 201
 
 
 @app.delete("/api/ressourcen/<ressource_id>")
@@ -309,8 +334,9 @@ def set_ressource_termine():
         else:
             rid, name, tonne_neu = _kennung(tonne, farbe) or new_id("res"), tonne, True
             _conn.execute(
-                "CREATE (:Ressource {id: $id, name: $name, farbe: $farbe, kalender_code: ''})",
-                {"id": rid, "name": tonne, "farbe": farbe})
+                """CREATE (:Ressource {id: $id, name: $name, farbe: $farbe, kalender_code: '',
+                                       art: $art})""",
+                {"id": rid, "name": tonne, "farbe": farbe, "art": MUELLTONNE})
 
         gefunden = _conn.execute(
             "MATCH (a:Aufgabe) WHERE lower(a.name) = lower($name) RETURN a.id, a.name",
@@ -406,13 +432,18 @@ def _aufgaben_details(nach_id: dict[str, dict]) -> None:
         while ergebnis.has_next():
             yield ergebnis.get_next()
 
+    termin_nach_id: dict[str, dict] = {}
     for aid, tid, datum, bis_datum, beginn, im_kalender in zeilen(
             """MATCH (a:Aufgabe)-[:AUFGABE_HAT_TERMIN]->(t:Termin)
                RETURN a.id, t.id, t.datum, t.bis_datum, t.beginn, t.im_kalender
                ORDER BY t.datum, t.beginn"""):
-        nach_id[aid]["termine"].append({"termin_id": tid, "datum": datum.isoformat(),
-                                        "bis_datum": bis_datum.isoformat() if bis_datum else "",
-                                        "uhrzeit": beginn or "", "im_kalender": bool(im_kalender)})
+        termin_nach_id[tid] = {"termin_id": tid, "datum": datum.isoformat(),
+                               "bis_datum": bis_datum.isoformat() if bis_datum else "",
+                               "uhrzeit": beginn or "", "im_kalender": bool(im_kalender), "ressourcen": []}
+        nach_id[aid]["termine"].append(termin_nach_id[tid])
+    for tid, ressource in zeilen("MATCH (t:Termin)-[:BELEGT]->(r:Ressource) RETURN t.id, r.name ORDER BY r.name"):
+        if tid in termin_nach_id:
+            termin_nach_id[tid]["ressourcen"].append(ressource)
     for aid, person in zeilen("MATCH (p:Person)-[:VERANTWORTLICH_FUER]->(a:Aufgabe) RETURN a.id, p.name ORDER BY p.name"):
         nach_id[aid]["zustaendig"].append(person)
     for aid, person in zeilen("MATCH (a:Aufgabe)-[:BETRIFFT]->(p:Person) RETURN a.id, p.name ORDER BY p.name"):
@@ -505,8 +536,10 @@ def _kalender_nicht_eingerichtet(ha: dict | None, ziel: str):
 def _nicht_fuer_kalender(aufgabe_id: str) -> str | None:
     """Warum die Aufgabe nicht in den Familienkalender gehoert -- sonst None."""
     zeile = _conn.execute(
-        """MATCH (a:Aufgabe {id: $id}) OPTIONAL MATCH (a)-[:BEZIEHT_SICH_AUF]->(r:Ressource)
-           RETURN a.name, a.kategorie, r.name LIMIT 1""", {"id": aufgabe_id})
+        """MATCH (a:Aufgabe {id: $id})
+           OPTIONAL MATCH (a)-[:BEZIEHT_SICH_AUF]->(r:Ressource)
+           WHERE r.art = $muell OR EXISTS { MATCH (r)-[:RESSOURCE_HAT_TERMIN]->(:Termin) }
+           RETURN a.name, a.kategorie, r.name LIMIT 1""", {"id": aufgabe_id, "muell": MUELLTONNE})
     if not zeile.has_next():
         return "Aufgabe nicht gefunden."
     name, kategorie, ressource = zeile.get_next()
@@ -552,10 +585,20 @@ def _gewuenschte_eintraege(ziel: str, heute: date) -> dict[str, dict]:
         for name_, liste in ((person, "personen"), (betroffen, "betroffene")):
             if name_ and name_ not in eintrag[liste]:
                 eintrag[liste].append(name_)
+    ergebnis = _conn.execute(
+        """MATCH (t:Termin)-[:BELEGT]->(r:Ressource)
+           WHERE t.im_kalender = $ziel AND t.datum >= $heute RETURN t.id, r.name""",
+        {"ziel": ziel, "heute": heute})
+    while ergebnis.has_next():
+        tid, ressource = ergebnis.get_next()
+        if tid in eintraege:
+            eintraege[tid].setdefault("ressourcen", []).append(ressource)
     for eintrag in eintraege.values():
         # Sortiert, sonst aendert sich der Fingerabdruck mit der Reihenfolge der Abfrage.
         eintrag["personen"].sort()
         eintrag["betroffene"].sort()
+        if "ressourcen" in eintrag:
+            eintrag["ressourcen"].sort()
     return eintraege
 
 
@@ -994,7 +1037,14 @@ def list_aufgabe_termine():
         aid, aname, tid, datum, bis_datum, ort, beginn, dauer = result.get_next()
         items.append({"aufgabe_id": aid, "aufgabe": aname, "termin_id": tid,
                       "datum": str(datum), "bis_datum": str(bis_datum) if bis_datum else "",
-                      "ort": ort, "beginn": beginn, "dauer_minuten": dauer})
+                      "ort": ort, "beginn": beginn, "dauer_minuten": dauer, "ressourcen": []})
+    belegt: dict[str, list[str]] = {}
+    result = _conn.execute("MATCH (t:Termin)-[:BELEGT]->(r:Ressource) RETURN t.id, r.name ORDER BY r.name")
+    while result.has_next():
+        tid, ressource = result.get_next()
+        belegt.setdefault(tid, []).append(ressource)
+    for item in items:
+        item["ressourcen"] = belegt.get(item["termin_id"], [])
     return jsonify(items)
 
 
@@ -1080,9 +1130,16 @@ def update_aufgabe_termin(termin_id: str):
                 t.dauer_minuten = $dauer, t.ort = $ort""",
         {"id": termin_id, "datum": neu["datum"], "bis": neu["bis_datum"], "beginn": neu["beginn"],
          "dauer": neu["dauer_minuten"], "ort": neu["ort"]})
-    return jsonify({"termin_id": termin_id, "aufgabe": name, **neu,
-                    "vorher": {"datum": datum.isoformat(), "bis_datum": bis_datum.isoformat() if bis_datum else "",
-                               "beginn": beginn or ""}})
+    antwort = {"termin_id": termin_id, "aufgabe": name, **neu,
+               "vorher": {"datum": datum.isoformat(), "bis_datum": bis_datum.isoformat() if bis_datum else "",
+                          "beginn": beginn or ""}}
+    # Die Belegung zieht mit -- am neuen Tag kann die Ressource aber schon vergeben sein.
+    konflikte = _konflikte_des_termins(termin_id)
+    if konflikte:
+        antwort["ressourcen_hinweis"] = ("Am neuen Termin schon belegt: "
+                                         + "; ".join(_belegung_text(b) for b in konflikte))
+        antwort["konflikte"] = konflikte
+    return jsonify(antwort)
 
 
 @app.delete("/api/aufgabe-termine/<termin_id>")
@@ -1090,6 +1147,187 @@ def delete_aufgabe_termin(termin_id: str):
     _conn.execute("MATCH (t:Termin {id: $id}) DETACH DELETE t", {"id": termin_id})
     entferne_verwaiste_erledigungen(_conn)
     return "", 204
+
+
+# --- Belegung: ein Termin nimmt eine Ressource in Anspruch (BELEGT) ---
+# "Max faehrt am Wochenende ins Allgaeu und nimmt den Mini." Ueberschneiden sich zwei
+# Termine an einem Tag, koennen sie nicht dieselbe Ressource belegen. Bewusst tagesgenau:
+# wer mit dem Auto zum Klassentreffen faehrt, hat es den ganzen Abend, nicht nur so lange,
+# wie der Termin eingetragen ist.
+
+
+def _termin_zeitraum(termin_id: str) -> tuple[date, date] | None:
+    zeile = _conn.execute(
+        "MATCH (t:Termin {id: $id}) RETURN t.datum, coalesce(t.bis_datum, t.datum)", {"id": termin_id})
+    return tuple(zeile.get_next()) if zeile.has_next() else None
+
+
+def _belegungen(von: date, bis: date) -> list[dict]:
+    """Welche Ressource an Tagen zwischen von und bis (einschliesslich) von welchem Termin
+    belegt ist -- mit Aufgabe und Personen, damit ein Konflikt sagen kann, wer sie hat."""
+    ergebnis = _conn.execute(
+        """MATCH (t:Termin)-[:BELEGT]->(r:Ressource)
+           WHERE t.datum <= $bis AND coalesce(t.bis_datum, t.datum) >= $von
+           OPTIONAL MATCH (a:Aufgabe)-[:AUFGABE_HAT_TERMIN]->(t)
+           OPTIONAL MATCH (p:Person)-[:VERANTWORTLICH_FUER]->(a)
+           OPTIONAL MATCH (a)-[:BETRIFFT]->(b:Person)
+           RETURN r.id, r.name, r.art, t.id, t.datum, t.bis_datum, t.beginn, a.name, p.name, b.name
+           ORDER BY t.datum, t.beginn, r.name""", {"von": von, "bis": bis})
+    belegt: dict[tuple, dict] = {}
+    while ergebnis.has_next():
+        rid, rname, art, tid, datum, bis_datum, beginn, aname, person, betroffen = ergebnis.get_next()
+        eintrag = belegt.setdefault((rid, tid), {
+            "ressource_id": rid, "ressource": rname, "art": art or "", "termin_id": tid,
+            "aufgabe": aname or "", "datum": datum.isoformat(),
+            "bis_datum": bis_datum.isoformat() if bis_datum else "", "uhrzeit": beginn or "",
+            "personen": [], "betroffene": []})
+        # Die OPTIONAL MATCH erzeugen ein Kreuzprodukt -- jeden Namen nur einmal.
+        for name_, liste in ((person, "personen"), (betroffen, "betroffene")):
+            if name_ and name_ not in eintrag[liste]:
+                eintrag[liste].append(name_)
+    return list(belegt.values())
+
+
+def _tage_de(von: str, bis: str = "") -> str:
+    kurz = lambda iso: f"{iso[8:10]}.{iso[5:7]}."  # noqa: E731
+    return f"{kurz(von)}–{kurz(bis)}" if bis and bis != von else kurz(von)
+
+
+def _belegung_text(b: dict) -> str:
+    """'Mini: Max (Allgaeu-Wochenende, 05.12.–06.12.)'"""
+    wer = ", ".join(b["personen"] or b["betroffene"]) or "ohne Zuständige"
+    return f"{b['ressource']}: {wer} ({b['aufgabe']}, {_tage_de(b['datum'], b['bis_datum'])})"
+
+
+def _eigene_ressourcen(termin_id: str) -> set[str]:
+    ergebnis = _conn.execute("MATCH (:Termin {id: $id})-[:BELEGT]->(r:Ressource) RETURN r.id", {"id": termin_id})
+    ids = set()
+    while ergebnis.has_next():
+        ids.add(ergebnis.get_next()[0])
+    return ids
+
+
+def _konflikte_des_termins(termin_id: str) -> list[dict]:
+    """Andere Termine, die eine Ressource dieses Termins an einem seiner Tage belegen."""
+    zeitraum, eigene = _termin_zeitraum(termin_id), _eigene_ressourcen(termin_id)
+    if not zeitraum or not eigene:
+        return []
+    return [b for b in _belegungen(*zeitraum) if b["termin_id"] != termin_id and b["ressource_id"] in eigene]
+
+
+def _ressourcen_zu(angabe: str) -> tuple[list[dict], bool]:
+    """Was mit einer Angabe gemeint ist: ein Name ("Mini") -> genau diese Ressource, eine
+    Art ("Auto") -> alle dieser Art, von denen dann eine freie genommen wird.
+    Gibt (Kandidaten, nach_art) zurueck, wirft ValueError mit dem, was es gibt."""
+    alle = _ressourcen_liste()
+    gesucht = angabe.strip().lower()
+    genau = [r for r in alle if r["name"].lower() == gesucht]
+    if genau:
+        return genau, False
+    der_art = [r for r in alle if r["art"].lower() == gesucht]
+    if der_art:
+        return der_art, True
+    teilwort = [r for r in alle if gesucht in r["name"].lower()]
+    if len(teilwort) == 1:
+        return teilwort, False
+    vorhanden = ", ".join(f"{r['name']} ({r['art']})" if r["art"] else r["name"]
+                          for r in alle if r["art"] != MUELLTONNE) or "keine"
+    if teilwort:
+        raise ValueError(f"Ressource '{angabe}' ist mehrdeutig. Vorhanden: {vorhanden}")
+    raise ValueError(f"Ressource '{angabe}' gibt es nicht. Vorhanden: {vorhanden}")
+
+
+@app.post("/api/aufgabe-termine/<termin_id>/ressourcen")
+def belege_ressource(termin_id: str):
+    """Termin belegt eine Ressource. body: {"ressource": Name oder Art} oder
+    {"ressource_id": ...}, dazu optional "trotzdem": true.
+
+    Ist eine Art angegeben ("Auto"), nimmt ontoFam eine an allen Tagen des Termins freie
+    Ressource dieser Art. Ist nichts frei -- oder die genannte Ressource schon vergeben --,
+    kommt 409 mit den Konflikten: wer sie hat und wofuer. trotzdem=true belegt eine
+    namentlich genannte Ressource dennoch (der Nutzer klaert es selbst)."""
+    body = request.get_json(force=True) or {}
+    zeitraum = _termin_zeitraum(termin_id)
+    if not zeitraum:
+        return jsonify({"error": "Termin nicht gefunden."}), 404
+    try:
+        if body.get("ressource_id"):
+            kandidaten = [r for r in _ressourcen_liste() if r["id"] == body["ressource_id"]]
+            if not kandidaten:
+                return jsonify({"error": "Ressource nicht gefunden."}), 404
+            nach_art = False
+        else:
+            kandidaten, nach_art = _ressourcen_zu(str(body.get("ressource") or ""))
+    except ValueError as fehler:
+        return jsonify({"error": str(fehler)}), 404
+
+    von, bis = zeitraum
+    tage = _tage_de(von.isoformat(), bis.isoformat())
+    antwort = {"termin_id": termin_id, "datum": von.isoformat(),
+               "bis_datum": bis.isoformat() if bis != von else ""}
+    eigene = _eigene_ressourcen(termin_id)
+    schon = [r for r in kandidaten if r["id"] in eigene]
+    if schon:
+        return jsonify({**antwort, "ressource": schon[0]["name"], "art": schon[0]["art"], "unveraendert": True})
+
+    andere = [b for b in _belegungen(von, bis) if b["termin_id"] != termin_id]
+    vergeben = {b["ressource_id"] for b in andere}
+    frei = [r for r in kandidaten if r["id"] not in vergeben]
+    konflikte = [b for b in andere if b["ressource_id"] in {r["id"] for r in kandidaten}]
+    if frei or (body.get("trotzdem") is True and not nach_art):
+        wahl = (frei or kandidaten)[0]
+        _conn.execute(
+            """MATCH (t:Termin {id: $tid}), (r:Ressource {id: $rid}) CREATE (t)-[:BELEGT]->(r)""",
+            {"tid": termin_id, "rid": wahl["id"]})
+        antwort.update(ressource=wahl["name"], art=wahl["art"])
+        if not frei:
+            antwort["konflikte"] = konflikte
+            antwort["hinweis"] = "Trotz Überschneidung belegt: " + "; ".join(map(_belegung_text, konflikte))
+        return jsonify(antwort), 201
+
+    if nach_art:
+        art = kandidaten[0]["art"]
+        text = f"Am {tage} ist kein(e) {art} mehr frei. " + "; ".join(map(_belegung_text, konflikte))
+        alternativen = []
+    else:
+        r = kandidaten[0]
+        text = f"{r['name']} ist am {tage} schon belegt. " + "; ".join(map(_belegung_text, konflikte))
+        # Gleiche Art, aber frei -- "nimm doch den Peugeot".
+        alternativen = [x["name"] for x in _ressourcen_liste()
+                        if r["art"] and x["art"] == r["art"] and x["id"] not in vergeben]
+        if alternativen:
+            text += f" Frei wäre: {', '.join(alternativen)}."
+    return jsonify({**antwort, "error": text, "konflikte": konflikte, "frei": alternativen}), 409
+
+
+@app.delete("/api/aufgabe-termine/<termin_id>/ressourcen/<ressource_id>")
+def gib_ressource_frei(termin_id: str, ressource_id: str):
+    ergebnis = _conn.execute(
+        """MATCH (:Termin {id: $tid})-[b:BELEGT]->(r:Ressource {id: $rid}) DELETE b RETURN r.name""",
+        {"tid": termin_id, "rid": ressource_id})
+    if not ergebnis.has_next():
+        return jsonify({"error": "Diese Ressource ist für den Termin nicht belegt."}), 404
+    return jsonify({"termin_id": termin_id, "freigegeben": ergebnis.get_next()[0]})
+
+
+@app.get("/api/ressourcen/belegung")
+def ressourcen_belegung():
+    """Wer welche Ressource wann hat, und was im ganzen Zeitraum frei ist.
+    ?von=JJJJ-MM-TT (Standard heute) &bis= (Standard von + 30 Tage) &art= (optional)."""
+    try:
+        von = date.fromisoformat(request.args.get("von") or date.today().isoformat())
+        bis = date.fromisoformat(request.args.get("bis") or (von + timedelta(days=30)).isoformat())
+    except ValueError:
+        return jsonify({"error": "von/bis als ISO-Datum (JJJJ-MM-TT) angeben."}), 400
+    if bis < von:
+        return jsonify({"error": "bis liegt vor von."}), 400
+    art = (request.args.get("art") or "").strip().lower()
+    belegungen = [b for b in _belegungen(von, bis) if not art or b["art"].lower() == art]
+    vergeben = {b["ressource_id"] for b in belegungen}
+    frei = [{"name": r["name"], "art": r["art"]} for r in _ressourcen_liste()
+            if r["art"] != MUELLTONNE and (not art or r["art"].lower() == art) and r["id"] not in vergeben]
+    return jsonify({"von": von.isoformat(), "bis": bis.isoformat(), "belegungen": belegungen,
+                    "frei_im_ganzen_zeitraum": frei})
 
 
 # --- Wer ist betroffen? (BETRIFFT) -- getrennt von "wer erledigt es" ---
@@ -1698,6 +1936,14 @@ def _termine_im_zeitraum(von: date, bis: date, person: str = "") -> list[dict]:
                 name = zeile[feld]
                 if name and name not in eintrag[liste]:
                     eintrag[liste].append(name)
+
+    nach_termin: dict[str, list[dict]] = {}
+    for eintrag in eintraege.values():
+        eintrag["ressourcen"] = []
+        nach_termin.setdefault(eintrag["termin_id"], []).append(eintrag)
+    for b in _belegungen(von, bis):
+        for eintrag in nach_termin.get(b["termin_id"], []):
+            eintrag["ressourcen"].append(b["ressource"])
 
     liste = list(eintraege.values())
     if person:

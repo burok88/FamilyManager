@@ -22,7 +22,7 @@ MANIFEST = {
     "manifest_version": "0.2",
     "name": "ontofam",
     "display_name": "ontoFam – Haushalts-Ontologie",
-    "version": "0.14.0",
+    "version": "0.15.0",
     "description": "Personen, Aufgaben und Termine der Familie abfragen und anlegen.",
     "long_description": (
         "Stellt die Haushalts-Ontologie (Kuzu-Graph hinter app.py) als Tools bereit: "
@@ -82,6 +82,12 @@ MANIFEST = {
         {"name": "termin_verschieben", "description": "Bestehenden Termin verschieben oder aendern"},
         {"name": "termin_loeschen", "description": "Einzelnen Termin einer Aufgabe loeschen"},
         {"name": "aufgabe_loeschen", "description": "Aufgabe samt Terminen loeschen"},
+        {"name": "ressourcen_auflisten", "description": "Ressourcen wie Autos mit Art und naechster Belegung"},
+        {"name": "ressource_anlegen", "description": "Neue Ressource anlegen, z.B. ein Auto"},
+        {"name": "ressource_loeschen", "description": "Ressource samt Belegungen loeschen"},
+        {"name": "ressource_belegen", "description": "Termin belegt eine Ressource, mit Konfliktpruefung"},
+        {"name": "ressource_freigeben", "description": "Belegung einer Ressource aufheben"},
+        {"name": "ressourcen_belegung", "description": "Wer hat wann welche Ressource, was ist frei"},
         {"name": "zustaendigkeit_setzen", "description": "Aufgabe einer Person zuordnen"},
         {"name": "als_erledigt_markieren", "description": "Festhalten, dass eine Aufgabe erledigt wurde"},
         {"name": "erledigung_zuruecksetzen", "description": "Eine Erledigung zuruecknehmen"},
